@@ -105,3 +105,78 @@ Players.PlayerRemoving:Connect(function(plr)
 		godConnections[plr] = nil
 	end
 end)
+
+------------------------------------------------------------------
+-- Salvar configurações (DataStore)
+-- Precisa de: Game Settings > Security > "Enable Studio Access to API Services"
+-- (para testar no Studio) e o jogo publicado.
+------------------------------------------------------------------
+local DataStoreService = game:GetService("DataStoreService")
+
+local saveRemote = Instance.new("RemoteFunction")
+saveRemote.Name = "PouSave"
+saveRemote.Parent = ReplicatedStorage
+
+local store = nil
+pcall(function()
+	store = DataStoreService:GetDataStore("PouHubSettings_v1")
+end)
+
+local MAX_SIZE = 40000 -- tamanho máximo do texto salvo
+local MIN_INTERVAL = 8 -- segundos entre gravações do mesmo jogador
+
+local pendingSave = {} -- [player] = texto JSON
+local lastWrite = {}
+local scheduled = {}
+
+local function flush(plr, key)
+	local data = pendingSave[plr]
+	pendingSave[plr] = nil
+	if data and store then
+		pcall(function()
+			store:SetAsync(key, data)
+		end)
+		lastWrite[plr] = os.clock()
+	end
+end
+
+saveRemote.OnServerInvoke = function(plr, action, data)
+	if not store then return nil end
+
+	if action == "load" then
+		local ok, res = pcall(function()
+			return store:GetAsync(tostring(plr.UserId))
+		end)
+		if ok and type(res) == "string" then
+			return res
+		end
+		return nil
+	elseif action == "save" then
+		if type(data) ~= "string" or #data > MAX_SIZE then return false end
+		pendingSave[plr] = data
+		if not scheduled[plr] then
+			scheduled[plr] = true
+			local key = tostring(plr.UserId)
+			local wait = math.max(0, MIN_INTERVAL - (os.clock() - (lastWrite[plr] or -100)))
+			task.delay(wait, function()
+				scheduled[plr] = nil
+				flush(plr, key)
+			end)
+		end
+		return true
+	end
+	return nil
+end
+
+Players.PlayerRemoving:Connect(function(plr)
+	flush(plr, tostring(plr.UserId))
+	pendingSave[plr] = nil
+	lastWrite[plr] = nil
+	scheduled[plr] = nil
+end)
+
+game:BindToClose(function()
+	for plr in pairs(pendingSave) do
+		flush(plr, tostring(plr.UserId))
+	end
+end)
